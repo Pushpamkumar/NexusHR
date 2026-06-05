@@ -1,0 +1,143 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  MANAGEMENT_ADMIN
+  SENIOR_MANAGER
+  HR_RECRUITER
+  EMPLOYEE
+}
+
+enum LeaveType {
+  CASUAL
+  SICK
+  EARNED
+  MATERNITY_PATERNITY
+  UNPAID
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum PayrollStatus {
+  PROCESSING
+  DRAFT
+  APPROVED
+  PAID
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String?  // Optional if using Google SSO only
+  role         Role     @default(EMPLOYEE)
+  authProvider String   @default("email") // "email" | "google"
+  tokenVersion Int      @default(1)       // Incremented on password/role change to invalidate active JWTs
+  isActive     Boolean  @default(true)    // Terminated employees are marked inactive
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Relations
+  leaveRequests   LeaveRequest[] @relation("EmployeeLeaves")
+  approvalsNeeded LeaveRequest[] @relation("ApproverLeaves")
+  payrolls        Payroll[]      @relation("EmployeePayrolls")
+  auditLogs       AuditLog[]     @relation("UserAudits")
+
+  @@index([role])
+  @@index([isActive])
+}
+
+model LeaveRequest {
+  id             String      @id @default(uuid())
+  employeeId     String
+  employee       User        @relation("EmployeeLeaves", fields: [employeeId], references: [id], onDelete: Cascade)
+  leaveType      LeaveType
+  startDate      DateTime    // UTC Timestamp
+  endDate        DateTime    // UTC Timestamp
+  totalDays      Float
+  status         LeaveStatus @default(PENDING)
+  approverId     String?
+  approver       User?       @relation("ApproverLeaves", fields: [approverId], references: [id], onDelete: SetNull)
+  reason         String?
+  halfDay        Boolean     @default(false)
+  halfDaySession String?     // "FIRST_HALF" | "SECOND_HALF"
+  version        Int         @default(1) // Optimistic locking version
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  @@index([employeeId, startDate, status])
+  @@index([approverId])
+}
+
+model LeaveBalance {
+  id         String    @id @default(uuid())
+  employeeId String
+  leaveType  LeaveType
+  allocated  Float
+  used       Float     @default(0.0)
+  pending    Float     @default(0.0) // Applied but not yet approved
+  year       Int       // Calendar or Fiscal year depending on config
+
+  @@unique([employeeId, leaveType, year])
+  @@index([employeeId])
+}
+
+model Payroll {
+  id            String        @id @default(uuid())
+  employeeId    String
+  employee      User          @relation("EmployeePayrolls", fields: [employeeId], references: [id], onDelete: Cascade)
+  month         Int           // 1 to 12
+  year          Int
+  fiscalYear    String        // e.g. "2026-2027"
+  basicSalary   Float
+  hra           Float
+  da            Float
+  allowances    Float         // e.g. Special Allowances, transport, etc.
+  pfEmployer    Float         // 12% total employer share
+  pfEmployee    Float         // 12% employee share
+  epsEmployer   Float         // 8.33% EPS component (part of employer's 12% split)
+  esi           Float         // Employee State Insurance (if applicable)
+  pt            Float         // Professional Tax (state-wise)
+  tds           Float         // Tax Deducted at Source (Indian slabs)
+  lopDeductions Float         // Loss of Pay deductions
+  grossPay      Float
+  netPay        Float
+  status        PayrollStatus @default(DRAFT)
+  paymentDate   DateTime?
+  bankSnapshot  Json          // Stores account number, IFSC code at the time of payroll run
+  auditTrail    String?       // Detailed calculation notes or override reasons
+  idempotencyKey String       @unique // Unique composite value to prevent double-processing e.g. "EMP001_5_2026"
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@unique([employeeId, month, year])
+  @@index([month, year])
+  @@index([employeeId])
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  actorId   String?
+  actor     User?    @relation("UserAudits", fields: [actorId], references: [id], onDelete: SetNull)
+  action    String   // e.g. "PAYROLL_APPROVED", "LEAVE_APPLIED"
+  entity    String   // e.g. "Payroll", "LeaveRequest"
+  entityId  String
+  oldValue  Json?
+  newValue  Json?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([entity, entityId])
+  @@index([actorId])
+}

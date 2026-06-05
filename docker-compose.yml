@@ -1,0 +1,138 @@
+version: '3.8'
+
+services:
+  # 1. Relational Database (PostgreSQL)
+  postgres:
+    image: postgres:15-alpine
+    container_name: hrms-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgrespassword
+      POSTGRES_DB: hrms_relational
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - hrms-network
+
+  # 2. Unstructured Database (MongoDB)
+  mongodb:
+    image: mongo:6.0
+    container_name: hrms-mongodb
+    restart: always
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: adminpassword
+      MONGO_INITDB_DATABASE: hrms_unstructured
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - hrms-network
+
+  # 3. Cache & Locks (Redis)
+  redis:
+    image: redis:7-alpine
+    container_name: hrms-redis
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - hrms-network
+
+  # 4. Vector Database (Chroma DB)
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: hrms-chroma
+    restart: always
+    ports:
+      - "8000:8000"
+    environment:
+      - IS_PERSISTENT=TRUE
+      - PERSISTENT_DIRECTORY=/chroma/data
+    volumes:
+      - chroma_data:/chroma/data
+    networks:
+      - hrms-network
+
+  # 5. AI Service (Python FastAPI Microservice)
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    container_name: hrms-ai-service
+    restart: always
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - HOST=0.0.0.0
+      - CHROMA_PERSIST_DIR=/chroma/data
+      - GEMINI_API_KEY=mock-gemini-key
+      - HUGGINGFACE_API_KEY=mock-huggingface-key
+    volumes:
+      - chroma_data:/chroma/data
+    depends_on:
+      - chromadb
+    networks:
+      - hrms-network
+
+  # 6. Backend API (Node.js + Express Server)
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: hrms-backend
+    restart: always
+    ports:
+      - "5000:5000"
+    environment:
+      - PORT=5000
+      - NODE_ENV=development
+      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/hrms_relational?schema=public
+      - MONGODB_URI=mongodb://admin:adminpassword@mongodb:27017/hrms_unstructured?authSource=admin
+      - REDIS_URL=redis://redis:6379
+      - AI_SERVICE_URL=http://ai-service:8000
+      - JWT_ALGORITHM=HS256
+      - JWT_SECRET=super-secret-dev-jwt-signing-key-at-least-32-chars-long
+      - JWT_ACCESS_EXPIRY=15m
+      - JWT_REFRESH_EXPIRY=7d
+      - CLIENT_URL=http://localhost:3000
+    depends_on:
+      - postgres
+      - mongodb
+      - redis
+      - ai-service
+    networks:
+      - hrms-network
+
+  # 7. Frontend Interface (Next.js Application Portal)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: hrms-frontend
+    restart: always
+    ports:
+      - "3000:3000"
+    environment:
+      - PORT=3000
+    depends_on:
+      - backend
+    networks:
+      - hrms-network
+
+volumes:
+  postgres_data:
+  mongodb_data:
+  redis_data:
+  chroma_data:
+
+networks:
+  hrms-network:
+    driver: bridge
